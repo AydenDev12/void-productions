@@ -1,0 +1,418 @@
+<?xml version='1.0' encoding='utf-8'?>
+<roblox version="4">
+  <Item class="LocalScript" referent="RBX1">
+    <Properties>
+      <string name="Name">GlassLab</string>
+      <ProtectedString name="Source">local Tags = game:GetService("CollectionService")
+local Tween = game:GetService("TweenService")
+local Input = game:GetService("UserInputService")
+local gui = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+local defaults = require(script:WaitForChild("Settings"))
+local FRAME, BUTTON = "LiquidGlassFrame", "LiquidGlassButton"
+local active, global, held = {}, {}, {}
+local running = true
+local white = Color3.new(1,1,1)
+local function bind(list, signal, fn)
+    table.insert(list, signal:Connect(fn))
+end
+local function disconnect(list)
+    for _, c in ipairs(list) do c:Disconnect() end
+end
+local function option(ui, key, fallback)
+    local value = ui:GetAttribute("Glass"..key)
+    if typeof(value) == typeof(fallback) then return value end
+    return fallback
+end
+local function create(state, class, parent)
+    local obj = Instance.new(class)
+    obj.Name = "_GlassLab"..class
+    obj.Archivable = false
+    table.insert(state.parts, obj)
+    obj.Parent = parent
+    return obj
+end
+local function detach(ui)
+    local s = active[ui]
+    if not s then return end
+    active[ui] = nil
+    disconnect(s.connections)
+    if s.input then held[s.input] = nil end
+    for _, tween in pairs(s.tweens) do tween:Cancel() end
+    for i = #s.parts, 1, -1 do s.parts[i]:Destroy() end
+    for k, v in pairs(s.original) do ui[k] = v end
+end
+local function attach(ui, button)
+    local kind = button and "Button" or "Frame"
+    local lite = option(ui,"Quality",defaults.Quality) == "Lite"
+    local motion = option(ui,"Motion",defaults.Motion)
+    local tint = option(ui,"Tint",defaults[kind.."Tint"])
+    local alpha = math.clamp(option(ui,"Transparency",defaults[kind.."Transparency"]),0,1)
+    local radius = math.max(0,option(ui,"Radius",defaults[kind.."Radius"]))
+    local thickness = math.clamp(option(ui,"Thickness",defaults.StrokeThickness),0,8)
+    local s = {connections={},parts={},tweens={},button=button,original={
+        BackgroundColor3=ui.BackgroundColor3,BackgroundTransparency=ui.BackgroundTransparency,BorderSizePixel=ui.BorderSizePixel
+    }}
+    active[ui] = s
+    ui.BorderSizePixel = 0
+    ui.BackgroundColor3 = tint
+    ui.BackgroundTransparency = alpha
+    if not ui:FindFirstChildOfClass("UICorner") then
+        create(s,"UICorner",ui).CornerRadius = UDim.new(0,radius)
+    end
+    local stroke
+    if thickness &gt; 0 and not ui:FindFirstChildOfClass("UIStroke") then
+        stroke = create(s,"UIStroke",ui)
+        stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        stroke.Thickness = thickness
+        stroke.Color = option(ui,"StrokeColor",defaults.StrokeColor)
+        stroke.Transparency = lite and 0.48 or 0.14
+        if not lite then
+            local shine = create(s,"UIGradient",stroke)
+            shine.Rotation = 52
+            shine.Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0,0),NumberSequenceKeypoint.new(0.24,0.46),
+                NumberSequenceKeypoint.new(0.51,0.86),NumberSequenceKeypoint.new(0.82,0.57),
+                NumberSequenceKeypoint.new(1,0.08)
+            })
+        end
+    end
+    if not lite and ui:IsA("Frame") and not ui:FindFirstChildOfClass("UIGradient") then
+        local face = create(s,"UIGradient",ui)
+        face.Rotation = 76
+        face.Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0,white),ColorSequenceKeypoint.new(0.55,Color3.fromRGB(175,180,196)),
+            ColorSequenceKeypoint.new(1,Color3.fromRGB(222,228,252))
+        })
+    end
+    local function listen(sig,fn) bind(s.connections,sig,fn) end
+    listen(ui.AncestryChanged,function()
+        if not ui:IsDescendantOf(gui) then detach(ui) end
+    end)
+    listen(ui.AttributeChanged,function(key)
+        if key:sub(1,5) ~= "Glass" or s.pending then return end
+        s.pending = true
+        task.defer(function()
+            if active[ui] ~= s then return end
+            detach(ui)
+            if running and ui:IsDescendantOf(gui) then attach(ui,button) end
+        end)
+    end)
+    if not button then return end
+    s.original.AutoButtonColor = ui.AutoButtonColor
+    ui.AutoButtonColor = false
+    local scale
+    if motion and not lite and not ui:FindFirstChildOfClass("UIScale") then
+        scale = create(s,"UIScale",ui)
+    end
+    local speed = math.clamp(option(ui,"Speed",defaults.Speed),0.2,4)
+    local down = math.clamp(option(ui,"PressScale",defaults.PressScale),0.8,1.25)
+    local hover = math.clamp(option(ui,"HoverScale",defaults.HoverScale),0.8,1.25)
+    local function animate(obj,values,press)
+        if not motion then
+            for k,v in pairs(values) do obj[k]=v end
+            return
+        end
+        if s.tweens[obj] then s.tweens[obj]:Cancel() end
+        local info = TweenInfo.new((press and 0.085 or 0.22)/speed,press and Enum.EasingStyle.Quad or Enum.EasingStyle.Back,Enum.EasingDirection.Out)
+        local tw = Tween:Create(obj,info,values)
+        s.tweens[obj] = tw
+        tw:Play()
+    end
+    local function refresh()
+        local enabled = ui.Interactable and ui.Active
+        local press = enabled and s.input ~= nil
+        local focus = enabled and (s.hover or s.selected)
+        local factor = press and 0.31 or focus and 0.15 or 0
+        if s.last == factor then return end
+        s.last = factor
+        animate(ui,{BackgroundColor3=tint:Lerp(white,factor),BackgroundTransparency=math.max(0,alpha-factor*0.42)},press)
+        if scale then animate(scale,{Scale=press and down or focus and hover or 1},press) end
+    end
+    local function release()
+        if s.input then held[s.input]=nil end
+        s.input=nil
+        refresh()
+    end
+    listen(ui.MouseEnter,function() s.hover=true refresh() end)
+    listen(ui.MouseLeave,function() s.hover=false refresh() end)
+    listen(ui.SelectionGained,function() s.selected=true refresh() end)
+    listen(ui.SelectionLost,function() s.selected=false release() end)
+    listen(ui:GetPropertyChangedSignal("Interactable"),release)
+    listen(ui:GetPropertyChangedSignal("Active"),release)
+    listen(ui.InputBegan,function(input)
+        if s.input or not ui.Active or not ui.Interactable then return end
+        local t = input.UserInputType
+        local key = input.KeyCode
+        if t==Enum.UserInputType.Touch or t==Enum.UserInputType.MouseButton1 or key==Enum.KeyCode.ButtonA or key==Enum.KeyCode.Return or key==Enum.KeyCode.Space then
+            s.input=input
+            held[input]=release
+            refresh()
+        end
+    end)
+    listen(ui.InputEnded,function(input) if s.input==input then release() end end)
+end
+local function reconcile(ui)
+    if not running or not ui:IsA("GuiObject") then return end
+    local button = ui:IsA("GuiButton") and Tags:HasTag(ui,BUTTON)
+    local valid = ui:IsDescendantOf(gui) and (button or Tags:HasTag(ui,FRAME))
+    if active[ui] and (not valid or active[ui].button~=button) then detach(ui) end
+    if valid and not active[ui] then attach(ui,button) end
+end
+bind(global,Input.InputEnded,function(input)
+    if held[input] then held[input]() end
+end)
+bind(global,Input.WindowFocusReleased,function()
+    for _,release in pairs(table.clone(held)) do release() end
+end)
+for _,tag in ipairs({FRAME,BUTTON}) do
+    bind(global,Tags:GetInstanceAddedSignal(tag),reconcile)
+    bind(global,Tags:GetInstanceRemovedSignal(tag),reconcile)
+    for _,ui in ipairs(Tags:GetTagged(tag)) do reconcile(ui) end
+end
+bind(global,gui.DescendantAdded,reconcile)
+script.Destroying:Connect(function()
+    running=false
+    disconnect(global)
+    for ui in pairs(table.clone(active)) do detach(ui) end
+end)
+</ProtectedString>
+    </Properties>
+    <Item class="ModuleScript" referent="RBX2">
+      <Properties>
+        <string name="Name">Settings</string>
+        <ProtectedString name="Source">return {
+    Quality = "Full",
+    Motion = true,
+    FrameTint = Color3.fromRGB(36, 40, 53),
+    ButtonTint = Color3.fromRGB(74, 81, 105),
+    FrameTransparency = 0.26,
+    ButtonTransparency = 0.24,
+    FrameRadius = 24,
+    ButtonRadius = 1000,
+    StrokeColor = Color3.fromRGB(242, 248, 255),
+    StrokeThickness = 1.4,
+    PressScale = 1.045,
+    HoverScale = 1.018,
+    Speed = 1
+}
+</ProtectedString>
+      </Properties>
+    </Item>
+    <Item class="ScreenGui" referent="RBX3">
+      <Properties>
+        <string name="Name">GlassLabExample</string>
+        <bool name="ResetOnSpawn">false</bool>
+        <token name="ZIndexBehavior">1</token>
+      </Properties>
+      <Item class="Frame" referent="RBX4">
+        <Properties>
+          <string name="Name">Panel</string>
+          <BinaryString name="Tags">TGlxdWlkR2xhc3NGcmFtZQ==</BinaryString>
+          <Vector2 name="AnchorPoint">
+            <X>0.5</X>
+            <Y>0.5</Y>
+          </Vector2>
+          <UDim2 name="Size">
+            <XS>0.89</XS>
+            <XO>0</XO>
+            <YS>0</YS>
+            <YO>244</YO>
+          </UDim2>
+          <UDim2 name="Position">
+            <XS>0.5</XS>
+            <XO>0</XO>
+            <YS>0.5</YS>
+            <YO>0</YO>
+          </UDim2>
+          <Color3 name="BackgroundColor3">
+            <R>0.1411764705882353</R>
+            <G>0.1568627450980392</G>
+            <B>0.20784313725490197</B>
+          </Color3>
+          <float name="BackgroundTransparency">0.26</float>
+          <int name="BorderSizePixel">0</int>
+        </Properties>
+        <Item class="UICorner" referent="RBX5">
+          <Properties>
+            <string name="Name">Corner</string>
+            <UDim name="CornerRadius">
+              <S>0</S>
+              <O>24</O>
+            </UDim>
+          </Properties>
+        </Item>
+        <Item class="UISizeConstraint" referent="RBX6">
+          <Properties>
+            <string name="Name">WidthLimit</string>
+            <Vector2 name="MaxSize">
+              <X>382</X>
+              <Y>244</Y>
+            </Vector2>
+          </Properties>
+        </Item>
+        <Item class="TextLabel" referent="RBX7">
+          <Properties>
+            <string name="Name">Studio</string>
+            <UDim2 name="Position">
+              <XS>0.5</XS>
+              <XO>0</XO>
+              <YS>0</YS>
+              <YO>34</YO>
+            </UDim2>
+            <UDim2 name="Size">
+              <XS>1</XS>
+              <XO>-48</XO>
+              <YS>0</YS>
+              <YO>26</YO>
+            </UDim2>
+            <Vector2 name="AnchorPoint">
+              <X>0.5</X>
+              <Y>0.5</Y>
+            </Vector2>
+            <string name="Text">V O I D    P R O D U C T I O N S</string>
+            <token name="Font">4</token>
+            <float name="TextSize">12</float>
+            <bool name="TextWrapped">true</bool>
+            <int name="BorderSizePixel">0</int>
+            <Color3 name="TextColor3">
+              <R>0.796078431372549</R>
+              <G>0.8431372549019608</G>
+              <B>1.0</B>
+            </Color3>
+            <float name="BackgroundTransparency">1</float>
+          </Properties>
+        </Item>
+        <Item class="TextLabel" referent="RBX8">
+          <Properties>
+            <string name="Name">Title</string>
+            <UDim2 name="Position">
+              <XS>0.5</XS>
+              <XO>0</XO>
+              <YS>0</YS>
+              <YO>76</YO>
+            </UDim2>
+            <UDim2 name="Size">
+              <XS>1</XS>
+              <XO>-48</XO>
+              <YS>0</YS>
+              <YO>50</YO>
+            </UDim2>
+            <Vector2 name="AnchorPoint">
+              <X>0.5</X>
+              <Y>0.5</Y>
+            </Vector2>
+            <string name="Text">Glass Lab</string>
+            <token name="Font">4</token>
+            <float name="TextSize">35</float>
+            <bool name="TextWrapped">true</bool>
+            <int name="BorderSizePixel">0</int>
+            <Color3 name="TextColor3">
+              <R>1.0</R>
+              <G>1.0</G>
+              <B>1.0</B>
+            </Color3>
+            <float name="BackgroundTransparency">1</float>
+          </Properties>
+        </Item>
+        <Item class="TextLabel" referent="RBX9">
+          <Properties>
+            <string name="Name">Status</string>
+            <UDim2 name="Position">
+              <XS>0.5</XS>
+              <XO>0</XO>
+              <YS>0</YS>
+              <YO>119</YO>
+            </UDim2>
+            <UDim2 name="Size">
+              <XS>1</XS>
+              <XO>-48</XO>
+              <YS>0</YS>
+              <YO>32</YO>
+            </UDim2>
+            <Vector2 name="AnchorPoint">
+              <X>0.5</X>
+              <Y>0.5</Y>
+            </Vector2>
+            <string name="Text">Full quality</string>
+            <token name="Font">3</token>
+            <float name="TextSize">17</float>
+            <bool name="TextWrapped">true</bool>
+            <int name="BorderSizePixel">0</int>
+            <Color3 name="TextColor3">
+              <R>0.8313725490196079</R>
+              <G>0.8509803921568627</G>
+              <B>0.9294117647058824</B>
+            </Color3>
+            <float name="BackgroundTransparency">1</float>
+          </Properties>
+        </Item>
+        <Item class="TextButton" referent="RBX10">
+          <Properties>
+            <string name="Name">Preview</string>
+            <BinaryString name="Tags">TGlxdWlkR2xhc3NCdXR0b24=</BinaryString>
+            <UDim2 name="Position">
+              <XS>0.5</XS>
+              <XO>0</XO>
+              <YS>0</YS>
+              <YO>187</YO>
+            </UDim2>
+            <UDim2 name="Size">
+              <XS>1</XS>
+              <XO>-48</XO>
+              <YS>0</YS>
+              <YO>56</YO>
+            </UDim2>
+            <Vector2 name="AnchorPoint">
+              <X>0.5</X>
+              <Y>0.5</Y>
+            </Vector2>
+            <string name="Text">Use Lite</string>
+            <token name="Font">4</token>
+            <float name="TextSize">18</float>
+            <bool name="TextWrapped">true</bool>
+            <int name="BorderSizePixel">0</int>
+            <Color3 name="TextColor3">
+              <R>1.0</R>
+              <G>1.0</G>
+              <B>1.0</B>
+            </Color3>
+            <float name="BackgroundTransparency">0.24</float>
+            <bool name="AutoButtonColor">false</bool>
+            <Color3 name="BackgroundColor3">
+              <R>0.2901960784313726</R>
+              <G>0.3176470588235294</G>
+              <B>0.4117647058823529</B>
+            </Color3>
+          </Properties>
+          <Item class="UICorner" referent="RBX11">
+            <Properties>
+              <string name="Name">Corner</string>
+              <UDim name="CornerRadius">
+                <S>0</S>
+                <O>1000</O>
+              </UDim>
+            </Properties>
+          </Item>
+        </Item>
+      </Item>
+      <Item class="LocalScript" referent="RBX12">
+        <Properties>
+          <string name="Name">ToggleQuality</string>
+          <ProtectedString name="Source">if not script.Parent:IsDescendantOf(game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")) then return end
+local panel=script.Parent:WaitForChild("Panel")
+local button=panel:WaitForChild("Preview")
+local status=panel:WaitForChild("Status")
+local lite=false
+button.Activated:Connect(function()
+    lite=not lite
+    local quality=lite and "Lite" or "Full"
+    for _,ui in ipairs({panel,button}) do ui:SetAttribute("GlassQuality",quality) end
+    status.Text=quality.." quality"
+    button.Text=lite and "Use Full" or "Use Lite"
+end)
+</ProtectedString>
+        </Properties>
+      </Item>
+    </Item>
+  </Item>
+</roblox>
